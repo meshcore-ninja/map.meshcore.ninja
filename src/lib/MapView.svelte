@@ -68,6 +68,7 @@
   let focusSel = '';
   let hoverAreaId = $state('');
   let labelUpdateFrame = 0;
+  let networkFitFrame = 0;
 
   const EMPTY = { type: 'FeatureCollection', features: [] };
   const NODE_LAYERS = ['clusters', 'cluster-count', 'node-hover', 'node-selected', 'node-labels', 'nodes'];
@@ -406,6 +407,13 @@
   // Fit the camera to a network's coverage polygon(s). Leaves room for the detail
   // panel (right on wide screens, bottom on narrow ones).
   let lastEmphFit = '';
+  function scheduleNetworkFit(netId) {
+    cancelAnimationFrame(networkFitFrame);
+    networkFitFrame = requestAnimationFrame(() => {
+      networkFitFrame = requestAnimationFrame(() => focusNetwork(netId));
+    });
+  }
+
   // Fit the camera to a network. `includeNodes` widens the bounds to also cover
   // every member node (some sit outside the drawn polygons); when false it frames
   // just the coverage shape(s). Exported below as focusNetwork().
@@ -1349,12 +1357,13 @@
       ensureAreas();
       updateAreas();
       // Zoom to an opened network once, when it becomes emphasised.
-      if (emphasizedNet && emphasizedNet !== lastEmphFit && areasData) {
-        lastEmphFit = emphasizedNet;
-        focusNetwork(emphasizedNet);
-      } else if (!emphasizedNet) {
-        lastEmphFit = '';
-      }
+	      if (emphasizedNet && emphasizedNet !== lastEmphFit && areasData) {
+	        lastEmphFit = emphasizedNet;
+	        scheduleNetworkFit(emphasizedNet);
+	      } else if (!emphasizedNet) {
+	        lastEmphFit = '';
+	        cancelAnimationFrame(networkFitFrame);
+	      }
     };
     if (want && !areasData) {
       networkAreas().then((d) => {
