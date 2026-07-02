@@ -941,8 +941,10 @@
     map.setFilter('nodes', focus ? ['all', base, focus] : base);
     if (map.getLayer('node-labels')) {
       map.setFilter('node-labels', focus ? ['all', labelBase, focus] : labelBase);
+      if (!focus && map.getZoom() < 11) map.setLayoutProperty('node-labels', 'visibility', 'none');
     }
     scheduleNodeLabelVisibility();
+    if (!focus && map) map.once('render', updateNodeLabelVisibility);
   }
 
   // Zoom by a whole step (used by the +/- keyboard shortcuts on the page).
