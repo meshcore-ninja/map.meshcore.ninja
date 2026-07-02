@@ -14,6 +14,7 @@
     clustering = true,
     showImported = true,
     showAreas = false,
+    showLabels = true,
     colorByBand = false, // colour node dots by LoRa band instead of node type
     bandsCatalog = {}, // band id -> { region, color } (from bands.json)
     emphasizedNet = '', // network id to frame (from a search "open network")
@@ -25,6 +26,7 @@
     linksFor = '', // pubkey that the selected-node links belong to
     linksLoading = false, // selected-node link request is in flight
     linkColor = '#c678dd', // configurable colour for the drawn link lines
+    observerColor = '#a855f7', // configurable rim colour for observer nodes
     networkNames = {}, // network id -> short display name
     areaPickIds = [], // network area ids that can be hovered/clicked
     areaRanks = {}, // network id -> comparable area size, used to pick smallest overlap
@@ -65,15 +67,17 @@
   let lastQ = '';
   let focusSel = '';
   let hoverAreaId = $state('');
+  let labelUpdateFrame = 0;
 
   const EMPTY = { type: 'FeatureCollection', features: [] };
-  const NODE_LAYERS = ['clusters', 'cluster-count', 'node-hover', 'node-selected', 'nodes'];
+  const NODE_LAYERS = ['clusters', 'cluster-count', 'node-hover', 'node-selected', 'node-labels', 'nodes'];
   const LINK_LAYERS = ['node-links', 'node-links-hover'];
   const AREA_LAYERS = ['area-hit', 'area-hover-line', 'area-line', 'area-fill'];
   const LAYER_STACK = [
     'clusters',
     'cluster-count',
     'nodes',
+    'node-labels',
     'node-hover',
     'node-selected',
     'node-links',
@@ -161,10 +165,58 @@
     return expr;
   }
 
+  function nodeLabelPaint(t) {
+    return t === 'light'
+      ? { color: '#1f2328', halo: '#f6f8fa', haloWidth: 1.25 }
+      : { color: '#e6edf3', halo: '#0d1117', haloWidth: 1.2 };
+  }
+
+  function updateNodeLabelVisibility() {
+    if (!ready || !map?.getLayer('node-labels')) return;
+    if (!showLabels) {
+      map.setLayoutProperty('node-labels', 'visibility', 'none');
+      return;
+    }
+
+    const zoom = map.getZoom();
+    const showingSelectedLinks = !!selected && !linksLoading && linksFor === selected;
+    if (showingSelectedLinks) {
+      map.setLayoutProperty('node-labels', 'visibility', 'visible');
+      return;
+    }
+
+    let visibleCount = 999;
+    if (zoom >= 9 && zoom < 11 && map.getLayer('nodes')) {
+      const rendered = map.queryRenderedFeatures({ layers: ['nodes'] });
+      const ids = new Set(rendered.map((f) => f.properties?.pubkey).filter(Boolean));
+      visibleCount = ids.size;
+    }
+    map.setLayoutProperty('node-labels', 'visibility', zoom >= 11 || (zoom >= 9 && visibleCount <= 24) ? 'visible' : 'none');
+  }
+
+  function scheduleNodeLabelVisibility() {
+    cancelAnimationFrame(labelUpdateFrame);
+    labelUpdateFrame = requestAnimationFrame(updateNodeLabelVisibility);
+  }
+
   // Repaint the node dots when the band toggle flips or the band catalog loads.
   $effect(() => {
     const color = colorByBand ? bandCircleColor(bandsCatalog) : typeCircleColor;
     if (ready && map?.getLayer('nodes')) map.setPaintProperty('nodes', 'circle-color', color);
+  });
+
+  $effect(() => {
+    const paint = nodeLabelPaint(theme);
+    if (ready && map?.getLayer('node-labels')) {
+      map.setPaintProperty('node-labels', 'text-color', paint.color);
+      map.setPaintProperty('node-labels', 'text-halo-color', paint.halo);
+      map.setPaintProperty('node-labels', 'text-halo-width', paint.haloWidth);
+    }
+  });
+
+  $effect(() => {
+    showLabels;
+    if (ready) scheduleNodeLabelVisibility();
   });
 
   // --- network-area overlay --------------------------------------------------
@@ -709,25 +761,69 @@
       },
       paint: { 'text-color': '#0d1117' }
     });
-    map.addLayer({
-      id: 'nodes',
-      type: 'circle',
-      source: 'nodes',
+    // Observer nodes (run a MeshCore monitor) are drawn in this same `nodes`
+    // layer, just styled with a bright amber outline and a slightly larger dot.
+    // Keeping them in-layer means the marker shares its node's stacking order
+    // (never painting over a live node the way a separate top layer would) and
+    // vanishes exactly when the node is filtered out.
+	    map.addLayer({
+	      id: 'nodes',
+	      type: 'circle',
+	      source: 'nodes',
       filter: ['!', ['has', 'point_count']],
       layout: {
-        // Draw our (live) nodes above the imported ones (higher sort key = on top).
-        'circle-sort-key': ['case', ['==', ['get', 'imported'], true], 0, 1]
+        // Higher sort key = drawn on top: observers first, then our live nodes,
+        // then the imported (map.meshcore.io) directory nodes.
+        'circle-sort-key': ['case', ['==', ['get', 'isObserver'], true], 2, ['==', ['get', 'imported'], true], 0, 1]
       },
       paint: {
         // Externally-mirrored (map.meshcore.io) nodes render grey; live nodes by
         // type. Swapped for band colouring by the colorByBand $effect.
         'circle-color': colorByBand ? bandCircleColor(bandsCatalog) : typeCircleColor,
         'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 3.5, 12, 7],
-        'circle-stroke-color': '#0d1117',
-        'circle-stroke-width': 1
-      }
-    });
-    // Hover halo: the animated SVG overlay supplies the visible progress ring.
+        // Observers keep the normal dot size but trade the dark outline for a
+        // slim amber rim, so they read as "special" without blobbing together in
+        // dense clusters. `circle-sort-key` keeps them drawn on top.
+        'circle-stroke-color': ['case', ['==', ['get', 'isObserver'], true], observerColor, '#0d1117'],
+	        'circle-stroke-width': ['case', ['==', ['get', 'isObserver'], true], 1.8, 1]
+	      }
+	    });
+	    map.addLayer({
+	      id: 'node-labels',
+	      type: 'symbol',
+	      source: 'nodes',
+	      filter: [
+	        'all',
+	        ['!', ['has', 'point_count']],
+	        ['!=', ['coalesce', ['get', 'name'], ''], '']
+	      ],
+	      layout: {
+	        'text-field': ['get', 'name'],
+	        'text-font': ['Noto Sans Regular'],
+	        'text-size': ['interpolate', ['linear'], ['zoom'], 11, 10, 13, 11, 16, 13],
+		        'text-anchor': ['coalesce', ['get', 'labelAnchor'], 'left'],
+		        'text-offset': [
+		          'case',
+		          ['==', ['coalesce', ['get', 'labelAnchor'], 'left'], 'right'],
+		          ['literal', [-0.9, 0]],
+		          ['literal', [0.9, 0]]
+		        ],
+		        'text-justify': ['coalesce', ['get', 'labelAnchor'], 'left'],
+		        'text-max-width': 12,
+	        'text-padding': 2,
+	        'text-allow-overlap': false,
+	        'text-ignore-placement': false,
+	        'symbol-sort-key': ['case', ['==', ['get', 'isObserver'], true], 2, 1]
+	      },
+	      paint: {
+	        'text-color': nodeLabelPaint(theme).color,
+	        'text-halo-color': nodeLabelPaint(theme).halo,
+	        'text-halo-width': nodeLabelPaint(theme).haloWidth,
+	        'text-halo-blur': 0,
+	        'text-opacity': 0.68
+	      }
+	    });
+	    // Hover halo: the animated SVG overlay supplies the visible progress ring.
     // Keep only a faint fill here; a solid MapLibre stroke underneath would make
     // the timer arc look like a permanently complete circle.
     map.addLayer({
@@ -812,6 +908,7 @@
       else ours++;
     }
     map.getSource('nodes').setData({ type: 'FeatureCollection', features });
+    scheduleNodeLabelVisibility();
     onstatus({ loading: false, total: rawFeatures.length, shown: features.length, byType, ours, imported });
     if (filters.q && (filters.q !== lastQ || force) && features.length) fitToFeatures(features);
     lastQ = filters.q;
@@ -824,6 +921,11 @@
   function applyNodeFocus() {
     if (!ready || !map?.getLayer('nodes')) return;
     const base = ['!', ['has', 'point_count']];
+    const labelBase = [
+      'all',
+      base,
+      ['!=', ['coalesce', ['get', 'name'], ''], '']
+    ];
     let focus = null;
     if (emphasizedNet) {
       // Include the network plus any subnetworks, since a parent network (e.g.
@@ -837,6 +939,10 @@
       focus = ['in', ['get', 'pubkey'], ['literal', set]];
     }
     map.setFilter('nodes', focus ? ['all', base, focus] : base);
+    if (map.getLayer('node-labels')) {
+      map.setFilter('node-labels', focus ? ['all', labelBase, focus] : labelBase);
+    }
+    scheduleNodeLabelVisibility();
   }
 
   // Zoom by a whole step (used by the +/- keyboard shortcuts on the page).
@@ -1016,10 +1122,11 @@
     ensureLinks();
     ensureNodes();
     if (areasData) ensureAreas();
-    restackLayers();
-    buildLinkFeatures();
-    applyNodeFocus();
-  }
+	    restackLayers();
+	    buildLinkFeatures();
+	    applyNodeFocus();
+	    scheduleNodeLabelVisibility();
+	  }
 
   // Switch between the 3D globe and flat mercator projections. Projection is part
   // of the style, so it must be re-applied after every setStyle (basemap/theme
@@ -1146,10 +1253,11 @@
       // Ignore stray move events fired during construction (before the style is
       // ready the center can read as 0,0), which would otherwise clobber the
       // seeded default position in the URL with z=0&lat=0&lon=0.
-      if (!ready) return;
-      const c = map.getCenter();
-      onmove({ z: map.getZoom(), lat: c.lat, lon: c.lng });
-    });
+	      if (!ready) return;
+	      const c = map.getCenter();
+	      onmove({ z: map.getZoom(), lat: c.lat, lon: c.lng });
+	      scheduleNodeLabelVisibility();
+	    });
     // Keep the leader line and hover UI glued to their nodes as the map moves.
     map.on('render', updateLeader);
     map.on('render', updateHoverUi);
@@ -1345,6 +1453,20 @@
     if (ready && map?.getLayer('node-links')) {
       map.setPaintProperty('node-links', 'line-color', col);
       // node-links-hover keeps its fixed blue.
+    }
+  });
+
+  // Recolor the observer rim live when the chosen colour changes. Read
+  // observerColor first so the effect tracks it even when the layer isn't ready.
+  $effect(() => {
+    const col = observerColor;
+    if (ready && map?.getLayer('nodes')) {
+      map.setPaintProperty('nodes', 'circle-stroke-color', [
+        'case',
+        ['==', ['get', 'isObserver'], true],
+        col,
+        '#0d1117'
+      ]);
     }
   });
 

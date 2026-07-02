@@ -7,7 +7,7 @@
   import { networks as fetchNetworks, nodeLinks, allNodes, meshNetworks, bands } from '$lib/api.js';
   import { NODE_TYPES, ACTIVITY, typeColor, TYPE_LABEL, TYPE_ICON } from '$lib/filters.js';
   import { readState, writeState } from '$lib/urlState.js';
-  import { bandBadge } from '$lib/nodeMeta.js';
+  import { bandBadge, nodeNetworkTags } from '$lib/nodeMeta.js';
   import { LAYER_OPTIONS, basemapTheme, basemapAttribution } from '$lib/basemaps.js';
 
   // --- theme (mirrors the pre-paint bootstrap in app.html) ---
@@ -43,7 +43,9 @@
   let globe = $state(initial.globe);
   let basemap = $state(initial.basemap);
   let linkColor = $state(initial.linkColor);
+  let observerColor = $state(initial.observerColor);
   let colorByBand = $state(initial.bandColors);
+  let showLabels = $state(initial.labels);
   let layerMenuOpen = $state(false);
   let controlPanelOpen = $state(false);
   let attribVisible = $state(true);
@@ -57,6 +59,8 @@
 
   // Preset swatches for the observed-link line colour (plus a custom picker).
   const LINK_COLORS = ['#5aa9ff', '#4dd0a7', '#d29922', '#c678dd', '#e2504a', '#f6f7f9'];
+  // Preset swatches for the observer node rim colour.
+  const OBSERVER_COLORS = ['#a855f7', '#ff5c5c', '#f06595', '#22d3ee', '#ffc21a', '#f6f7f9'];
   let attribution = $derived(basemapAttribution(basemap));
   let status = $state({ loading: true });
   let networkList = $state([]);
@@ -68,10 +72,12 @@
   // --- command palette (⌘K / Ctrl+K node search) ---
   let paletteOpen = $state(false);
   let paletteNodes = $state([]);
+  let paletteRecentNodes = $state([]);
   let networksCatalog = $state({});
   let bandsCatalog = $state({});
   let hoveredAreaNet = $state(null);
   let mapView; // component ref, for openWithLinks
+  let copiedPubkey = $state('');
   const isMac =
     typeof navigator !== 'undefined' &&
     /mac|iphone|ipad|ipod/i.test(navigator.userAgentData?.platform || navigator.platform || navigator.userAgent || '');
@@ -80,8 +86,8 @@
     // The node array + catalogs power the palette. allNodes() reuses the same
     // memoised snapshot promise the map loads, so this adds no extra download.
     allNodes()
-      .then((fc) =>
-        (paletteNodes = (fc.features ?? []).map((f) => ({
+      .then((fc) => {
+        const nodes = (fc.features ?? []).map((f) => ({
           pubkey: f.properties.pubkey,
           name: f.properties.name,
           type: f.properties.type,
@@ -94,8 +100,15 @@
           lon: f.geometry.coordinates[0],
           lat: f.geometry.coordinates[1],
           hasGps: Number.isFinite(f.geometry.coordinates[1]) && Number.isFinite(f.geometry.coordinates[0])
-        })))
-      )
+        }));
+        paletteNodes = nodes;
+        paletteRecentNodes = [...nodes]
+          .sort((a, b) => {
+            if (!!a.imported !== !!b.imported) return a.imported ? 1 : -1;
+            return (b.lastAdvertAt ?? 0) - (a.lastAdvertAt ?? 0);
+          })
+          .slice(0, 50);
+      })
       .catch(() => {});
     meshNetworks()
       .then((c) => {
@@ -263,7 +276,9 @@
       globe,
       basemap,
       linkColor,
+      observerColor,
       bandColors: colorByBand,
+      labels: showLabels,
     });
   });
 
@@ -370,6 +385,15 @@
     if (net) openNetwork(net);
   }
 
+  async function copyPubkey(pubkey) {
+    if (!pubkey || typeof navigator === 'undefined' || !navigator.clipboard) return;
+    await navigator.clipboard.writeText(pubkey);
+    copiedPubkey = pubkey;
+    setTimeout(() => {
+      if (copiedPubkey === pubkey) copiedPubkey = '';
+    }, 1200);
+  }
+
   function hoverArea(id) {
     hoveredAreaNet = id ? networksCatalog[id] ?? null : null;
   }
@@ -387,9 +411,11 @@
   {filters}
   {basemap}
   {linkColor}
+  {observerColor}
   {clustering}
   {showImported}
   {showAreas}
+  {showLabels}
   {colorByBand}
   {bandsCatalog}
   emphasizedNet={selectedNetwork?.id ?? ''}
@@ -450,22 +476,22 @@
 
 <!-- Top bar -->
 <header
-  class="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-between gap-3 p-3"
+  class="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-between gap-2 p-2 sm:gap-3 sm:p-3"
 >
   <!-- Left: header card with integrated filter panel -->
   <div
-    class="map-float pointer-events-auto flex w-[23rem] max-w-[calc(100vw-4.5rem)] flex-col overflow-hidden rounded-xl border border-edge bg-elev/90 backdrop-blur"
+    class="map-float pointer-events-auto flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-edge bg-elev/90 backdrop-blur sm:w-[23rem] sm:flex-none sm:max-w-[calc(100vw-4.5rem)]"
   >
     <!-- Always-visible header row — the whole row toggles the control panel -->
     <button
       type="button"
       onclick={() => (controlPanelOpen = !controlPanelOpen)}
-      class="flex w-full items-center gap-2.5 px-3 py-2 text-left transition hover:bg-elev2"
+      class="flex w-full items-center gap-2 px-2.5 py-2 text-left transition hover:bg-elev2 sm:gap-2.5 sm:px-3"
       aria-expanded={controlPanelOpen}
       aria-label={controlPanelOpen ? 'Close controls' : 'Open controls'}
     >
       <div class="min-w-0 flex-1 leading-tight">
-        <div class="flex items-center gap-2 text-[0.95rem] font-bold text-ink">
+        <div class="flex items-center gap-1.5 text-[0.9rem] font-bold text-ink sm:gap-2 sm:text-[0.95rem]">
           <svg
             viewBox="0 0 24 24"
             fill="none"
@@ -473,16 +499,21 @@
             stroke-width="2"
             stroke-linecap="round"
             stroke-linejoin="round"
-            class="h-5 w-5 shrink-0"
+            class="h-[18px] w-[18px] shrink-0 sm:h-5 sm:w-5"
             aria-hidden="true"
           >
             <path d="M14.106 5.553a2 2 0 0 0 1.788 0l3.659-1.83A1 1 0 0 1 21 4.619v12.764a1 1 0 0 1-.553.894l-4.553 2.277a2 2 0 0 1-1.788 0l-4.212-2.106a2 2 0 0 0-1.788 0l-3.659 1.83A1 1 0 0 1 3 19.381V6.618a1 1 0 0 1 .553-.894l4.553-2.277a2 2 0 0 1 1.788 0z"/>
             <path d="M15 5.764v15"/>
             <path d="M9 3.236v15"/>
           </svg>
-          MeshCore Map
+          <span class="truncate">MeshCore Map</span>
+          {#if !status.loading && !status.error && status.shown != null}
+            <span class="shrink-0 text-[0.72rem] font-normal text-dim">
+              Total: <span class="tabular-nums text-ink">{(status.total ?? 0).toLocaleString()}</span>
+            </span>
+          {/if}
           <span
-            class="rounded-full border border-accent2/40 bg-accent2/10 px-1.5 py-0.5 text-[0.58rem] font-semibold uppercase leading-none tracking-wider text-accent2"
+            class="hidden rounded-full border border-accent2/40 bg-accent2/10 px-1.5 py-0.5 text-[0.58rem] font-semibold uppercase leading-none tracking-wider text-accent2 sm:inline"
             >Alpha</span
           >
         </div>
@@ -493,15 +524,7 @@
             API unavailable
           {:else if status.shown != null}
             <span class="flex flex-col items-start gap-0.5">
-              <span class="flex items-center gap-1">
-                Total:
-                <span class="tabular-nums text-ink">{(status.total ?? 0).toLocaleString()}</span>
-                <span class="text-dim"
-                  >(<span class="tabular-nums">{(status.ours ?? 0).toLocaleString()}</span> +
-                  <span class="tabular-nums">{(status.imported ?? 0).toLocaleString()}</span> meshcore.io)</span
-                >
-              </span>
-              <span class="flex items-center gap-2.5">
+              <span class="flex items-center gap-2 sm:gap-2.5">
                 {#each NODE_TYPES as t}
                   <span class="flex items-center gap-1" title={t.label} style="color:{t.color}">
                     <svg
@@ -526,7 +549,7 @@
       </div>
       <!-- Panel toggle indicator (the whole row is the button) -->
       <span
-        class="relative shrink-0 grid h-7 w-7 place-items-center rounded-lg text-dim transition
+        class="relative grid h-6 w-6 shrink-0 place-items-center rounded-lg text-dim transition sm:h-7 sm:w-7
           {controlPanelOpen ? 'bg-elev2 text-ink' : ''}"
       >
         <svg
@@ -572,22 +595,6 @@
             {/if}
           </div>
 
-          <!-- Network -->
-          {#if networkList.length}
-            <div>
-              <div class="mb-1.5 text-[0.7rem] font-semibold uppercase tracking-wide text-dim">Network</div>
-              <select
-                bind:value={filters.net}
-                class="w-full rounded-lg border border-edge bg-bg px-2.5 py-2 text-[0.85rem] text-ink outline-none"
-              >
-                <option value="">All networks</option>
-                {#each networkList as n}
-                  <option value={n.id}>{n.name}</option>
-                {/each}
-              </select>
-            </div>
-          {/if}
-
           <!-- Activity -->
           <div>
             <div class="mb-1.5 text-[0.7rem] font-semibold uppercase tracking-wide text-dim">Last seen</div>
@@ -611,7 +618,8 @@
                 { label: '3D globe view', get: () => globe, set: (v) => (globe = v) },
                 { label: 'Cluster nearby nodes', get: () => clustering, set: (v) => (clustering = v) },
                 { label: 'Imported nodes (meshcore.io)', get: () => showImported, set: (v) => (showImported = v) },
-                { label: 'Network coverage areas', get: () => showAreas, set: (v) => (showAreas = v) }
+                { label: 'Network coverage areas', get: () => showAreas, set: (v) => (showAreas = v) },
+                { label: 'Node name labels', get: () => showLabels, set: (v) => (showLabels = v) }
               ] as row}
                 <button
                   onclick={() => row.set(!row.get())}
@@ -657,17 +665,45 @@
               </label>
             </div>
           </div>
+
+          <!-- Observer colour -->
+          <div>
+            <div class="mb-1.5 text-[0.7rem] font-semibold uppercase tracking-wide text-dim">Observer colour</div>
+            <div class="flex flex-wrap items-center gap-2">
+              {#each OBSERVER_COLORS as c}
+                <button
+                  onclick={() => (observerColor = c)}
+                  class="h-6 w-6 rounded-full border-2 transition {observerColor === c ? 'border-ink' : 'border-edge hover:border-dim'}"
+                  style="background:{c}"
+                  aria-label="Use observer colour {c}"
+                  aria-pressed={observerColor === c}
+                ></button>
+              {/each}
+              <label
+                class="relative h-6 w-6 overflow-hidden rounded-full border-2 {OBSERVER_COLORS.includes(observerColor) ? 'border-edge hover:border-dim' : 'border-ink'}"
+                style="background:{OBSERVER_COLORS.includes(observerColor) ? 'conic-gradient(red,orange,yellow,lime,cyan,blue,magenta,red)' : observerColor}"
+                title="Custom colour"
+              >
+                <input
+                  type="color"
+                  bind:value={observerColor}
+                  class="absolute -inset-2 h-10 w-10 cursor-pointer border-0 bg-transparent p-0 opacity-0"
+                  aria-label="Custom observer colour"
+                />
+              </label>
+            </div>
+          </div>
         </div>
       </div>
     {/if}
   </div>
 
   <!-- Right: node search + nav link + theme toggle -->
-  <div class="pointer-events-auto flex items-center gap-2">
+  <div class="pointer-events-auto flex shrink-0 items-center gap-1.5 sm:gap-2">
     <button
       onclick={() => (paletteOpen = true)}
       aria-label="Search nodes"
-      class="map-float flex h-[38px] items-center gap-2 rounded-xl border border-edge bg-elev/90 px-3 text-[0.85rem] text-dim backdrop-blur transition hover:bg-elev2 hover:text-ink"
+      class="map-float flex h-9 w-9 items-center justify-center gap-2 rounded-xl border border-edge bg-elev/90 text-[0.85rem] text-dim backdrop-blur transition hover:bg-elev2 hover:text-ink sm:h-[38px] sm:w-auto sm:px-3"
     >
       <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
         <circle cx="11" cy="11" r="7" /><path d="m21 21-4.3-4.3" stroke-linecap="round" />
@@ -687,7 +723,7 @@
     <button
       onclick={toggleTheme}
       aria-label="Toggle theme"
-      class="map-float grid h-[38px] w-[38px] place-items-center rounded-xl border border-edge bg-elev/90 text-dim backdrop-blur transition hover:bg-elev2 hover:text-ink"
+      class="map-float grid h-9 w-9 place-items-center rounded-xl border border-edge bg-elev/90 text-dim backdrop-blur transition hover:bg-elev2 hover:text-ink sm:h-[38px] sm:w-[38px]"
     >
       {#if theme === 'dark'}
         <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
@@ -725,6 +761,7 @@
 <CommandPalette
   bind:open={paletteOpen}
   nodes={paletteNodes}
+  recentNodes={paletteRecentNodes}
   networks={networksForPalette}
   {networksCatalog}
   {bandsCatalog}
@@ -735,7 +772,7 @@
 />
 
 <!-- Basemap / layer chooser + attribution (bottom-left) -->
-<div class="absolute bottom-3 left-3 z-20 flex items-center gap-2">
+<div class="absolute bottom-2 left-2 z-20 flex items-center gap-2 sm:bottom-3 sm:left-3">
   <!-- Layer switch -->
   <div class="relative">
     {#if layerMenuOpen}
@@ -778,7 +815,7 @@
     {/if}
     <button
       onclick={() => { layerMenuOpen = !layerMenuOpen; }}
-      class="map-float flex h-[38px] items-center gap-2 rounded-xl border border-edge bg-elev/90 px-3 text-[0.85rem] font-medium text-ink backdrop-blur transition hover:bg-elev2"
+      class="map-float flex h-9 w-9 items-center justify-center gap-2 rounded-xl border border-edge bg-elev/90 text-[0.85rem] font-medium text-ink backdrop-blur transition hover:bg-elev2 sm:h-[38px] sm:w-auto sm:px-3"
       aria-label="Choose map layer"
       aria-expanded={layerMenuOpen}
     >
@@ -794,7 +831,7 @@
   <!-- Colour nodes by LoRa band -->
   <button
     onclick={() => (colorByBand = !colorByBand)}
-    class="map-float flex h-[38px] items-center gap-2 rounded-xl border px-3 text-[0.85rem] font-medium backdrop-blur transition
+      class="map-float flex h-9 w-9 items-center justify-center gap-2 rounded-xl border text-[0.85rem] font-medium backdrop-blur transition sm:h-[38px] sm:w-auto sm:px-3
       {colorByBand ? 'border-accent bg-accent/15 text-ink' : 'border-edge bg-elev/90 text-dim hover:bg-elev2 hover:text-ink'}"
     aria-label="Colour nodes by band"
     aria-pressed={colorByBand}
@@ -811,7 +848,7 @@
   <!-- Attribution: (i) button + inline text -->
   <button
     onclick={toggleAttrib}
-    class="map-float grid h-[38px] w-[38px] place-items-center rounded-xl border border-edge bg-elev/90 text-dim backdrop-blur transition hover:bg-elev2 hover:text-ink"
+    class="map-float grid h-9 w-9 place-items-center rounded-xl border border-edge bg-elev/90 text-dim backdrop-blur transition hover:bg-elev2 hover:text-ink sm:h-[38px] sm:w-[38px]"
     aria-label="Map data attribution"
     aria-expanded={attribVisible}
   >
@@ -838,13 +875,39 @@
   <aside
     id="node-detail"
     transition:fly={{ x: 340, duration: 260 }}
-    class="map-float absolute bottom-0 inset-x-0 z-30 rounded-t-2xl border-t border-[#5aa9ff] bg-elev/95 p-4 backdrop-blur
-      sm:inset-x-auto sm:bottom-auto sm:top-[3.75rem] sm:right-3 sm:w-80 sm:max-h-[calc(100vh-4.75rem)] sm:overflow-y-auto sm:rounded-xl sm:border"
+    class="map-float detail-scroll absolute bottom-0 inset-x-0 z-30 max-h-[58vh] overflow-y-auto rounded-t-2xl border-t border-[#5aa9ff] bg-elev/95 p-4 backdrop-blur
+      sm:inset-x-auto sm:bottom-auto sm:top-[3.75rem] sm:right-3 sm:w-80 sm:max-h-[calc(100vh-19rem)] sm:overflow-y-auto sm:rounded-xl sm:border"
   >
     <div class="flex items-start justify-between gap-3">
-      <div class="flex items-center gap-2">
-        <span class="h-3 w-3 rounded-full" style="background:{typeColor(selectedNode.type)}"></span>
+      <div class="flex flex-wrap items-center gap-2">
+        {#if TYPE_ICON[selectedNode.type]}
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            class="h-5 w-5 shrink-0"
+            style="color:{typeColor(selectedNode.type)}"
+            aria-hidden="true"
+          >
+            {@html TYPE_ICON[selectedNode.type]}
+          </svg>
+        {:else}
+          <span class="h-3 w-3 rounded-full" style="background:{typeColor(selectedNode.type)}"></span>
+        {/if}
         <h2 class="text-[1rem] font-semibold text-ink">{selectedNode.name || 'Unnamed node'}</h2>
+        {#if selectedNode.isObserver}
+          <span
+            class="inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[0.62rem] font-semibold uppercase tracking-wide"
+            style="color:{observerColor};border-color:color-mix(in srgb,{observerColor} 50%,transparent);background:color-mix(in srgb,{observerColor} 12%,transparent)"
+            title="This node runs a MeshCore observer/monitor"
+          >
+            <svg class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8" /><path d="m21 21-4.3-4.3" /></svg>
+            Observer
+          </span>
+        {/if}
       </div>
       <button onclick={() => onSelect(null)} aria-label="Close" class="text-dim hover:text-ink">
         <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
@@ -853,17 +916,18 @@
       </button>
     </div>
     <dl class="mt-3 grid grid-cols-2 gap-x-3 gap-y-2.5 text-[0.82rem]">
-      <div>
-        <dt class="text-dim">Type</dt>
-        <dd class="flex items-center gap-1.5 text-ink">
-          {#if TYPE_ICON[selectedNode.type]}
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="h-4 w-4 shrink-0" style="color:{typeColor(selectedNode.type)}" aria-hidden="true">{@html TYPE_ICON[selectedNode.type]}</svg>
-          {/if}
-          <span class="capitalize">{TYPE_LABEL[selectedNode.type] ?? 'unknown'}</span>
-        </dd>
-      </div>
       <div><dt class="text-dim">Last advert</dt><dd class="text-ink">{agoLabel(selectedNode.lastAdvertAt) ?? '—'}</dd></div>
       <div><dt class="text-dim">Adverts</dt><dd class="text-ink">{selectedNode.advertCount ?? '—'}</dd></div>
+      {#if selectedNode.observer}
+        <div>
+          <dt class="text-dim">Observations</dt>
+          <dd class="text-ink tabular-nums">{(selectedNode.observer.observations ?? 0).toLocaleString()}</dd>
+        </div>
+        <div>
+          <dt class="text-dim">Last observed</dt>
+          <dd class="text-ink">{agoLabel(selectedNode.observer.lastSeen) ?? '—'}</dd>
+        </div>
+      {/if}
       {#if selectedBand}
         <div class="col-span-2">
           <dt class="text-dim">Band</dt>
@@ -882,44 +946,85 @@
       <div class="col-span-2">
         <dt class="text-dim">Networks</dt>
         <dd class="mt-1 flex flex-wrap gap-1">
-          {#each selectedNode.networks ?? [] as net}
-            <a href={netUrl(net)} target="_blank" rel="noreferrer" class="rounded-md border border-edge bg-bg px-1.5 py-0.5 text-[0.72rem] text-dim transition hover:border-accent2/60 hover:text-ink">{netName(net)}</a>
+          {#each nodeNetworkTags(selectedNode.networks, networksCatalog) as tag (tag.id)}
+            <button
+              type="button"
+              onclick={() => {
+                openNetworkId(tag.id);
+                mapView?.focusNetwork(tag.id, true);
+              }}
+              class="inline-flex items-center gap-1 rounded-md border border-edge bg-bg px-1.5 py-1 text-[0.72rem] leading-none text-dim transition hover:border-accent2/60 hover:text-ink"
+              title="Open {tag.name} on the map"
+            >
+              {#if tag.code}
+                <Flag code={tag.code} class="h-2.5 w-3.5 opacity-70" />
+              {/if}
+              <span>{tag.name}</span>
+            </button>
           {/each}
         </dd>
       </div>
       <div class="col-span-2">
         <dt class="text-dim">Public key</dt>
-        <dd class="mt-0.5 break-all font-mono text-[0.72rem] text-dim">{selectedNode.pubkey}</dd>
+        <dd class="mt-0.5 flex items-start gap-2">
+          <span class="min-w-0 flex-1 break-all font-mono text-[0.72rem] text-dim">{selectedNode.pubkey}</span>
+          <button
+            type="button"
+            onclick={() => copyPubkey(selectedNode.pubkey)}
+            class="mt-0.5 shrink-0 rounded-md p-1 text-dim transition hover:bg-elev2 hover:text-ink"
+            title={copiedPubkey === selectedNode.pubkey ? 'Copied' : 'Copy public key'}
+            aria-label={copiedPubkey === selectedNode.pubkey ? 'Public key copied' : 'Copy public key'}
+          >
+            {#if copiedPubkey === selectedNode.pubkey}
+              <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5" /></svg>
+            {:else}
+              <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2" ry="2" /><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" /></svg>
+            {/if}
+          </button>
+        </dd>
       </div>
     </dl>
+
+    <a
+      href="https://nodes.meshcore.ninja/{selectedNode.pubkey}"
+      target="_blank"
+      rel="noreferrer"
+      class="mt-4 flex w-full items-center justify-center gap-2 rounded-lg border border-edge bg-bg/60 px-3 py-2 text-[0.82rem] font-medium text-ink transition hover:border-accent hover:bg-elev2"
+    >
+      Open on nodes.meshcore.ninja
+      <svg class="h-4 w-4 shrink-0 opacity-70" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6" /><path d="M10 14 21 3" /><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" /></svg>
+    </a>
 
     <!-- Zoom levels: local (the node), neighbours (node + all its links),
          network (the whole coverage shape of the node's network). -->
     <div class="mt-4 grid grid-cols-3 gap-1.5">
       <button
         onclick={() => mapView?.focusNodeLocal(selectedNode.pubkey)}
-        title="Local — zoom to this node"
-        aria-label="Local — zoom to this node"
-        class="flex items-center justify-center rounded-lg border border-edge bg-bg/60 py-2 text-dim transition hover:border-accent hover:text-ink"
+        title="Zoom to this node"
+        aria-label="Zoom to this node"
+        class="flex flex-col items-center justify-center gap-1 rounded-lg border border-edge bg-bg/60 py-2 text-dim transition hover:border-accent hover:text-ink"
       >
-        <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8" /><path d="M12 2v3M12 19v3M2 12h3M19 12h3" /><circle cx="12" cy="12" r="2.5" /></svg>
+        <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21s7-5.1 7-11a7 7 0 1 0-14 0c0 5.9 7 11 7 11Z" /><circle cx="12" cy="10" r="2.5" /></svg>
+        <span class="text-[0.68rem] leading-none">Node</span>
       </button>
       <button
         onclick={() => mapView?.focusNodeNeighbors(selectedNode.pubkey)}
-        title="Neighbours — zoom to all links"
-        aria-label="Neighbours — zoom to all links"
-        class="flex items-center justify-center rounded-lg border border-edge bg-bg/60 py-2 text-dim transition hover:border-accent hover:text-ink"
+        title="Zoom to linked neighbors"
+        aria-label="Zoom to linked neighbors"
+        class="flex flex-col items-center justify-center gap-1 rounded-lg border border-edge bg-bg/60 py-2 text-dim transition hover:border-accent hover:text-ink"
       >
-        <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="2.5" /><circle cx="6" cy="12" r="2.5" /><circle cx="18" cy="19" r="2.5" /><path d="M8.3 10.7 15.7 6.3M8.3 13.3 15.7 17.7" /></svg>
+        <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="2.5" /><circle cx="5" cy="6" r="2" /><circle cx="19" cy="7" r="2" /><circle cx="7" cy="19" r="2" /><circle cx="18" cy="18" r="2" /><path d="M6.5 7.3 10.2 10.4M17.2 8.2 14 10.6M8.5 17.5l2.1-3.3M16.4 16.5l-2.6-2.7" /></svg>
+        <span class="text-[0.68rem] leading-none">Links</span>
       </button>
       <button
         onclick={() => mapView?.focusNetwork(selectedNode.networks?.[0], true)}
         disabled={!selectedNode.networks?.length}
-        title="Network — zoom to the network"
-        aria-label="Network — zoom to the network"
-        class="flex items-center justify-center rounded-lg border border-edge bg-bg/60 py-2 text-dim transition hover:border-accent hover:text-ink disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-edge disabled:hover:text-dim"
+        title="Zoom to network coverage"
+        aria-label="Zoom to network coverage"
+        class="flex flex-col items-center justify-center gap-1 rounded-lg border border-edge bg-bg/60 py-2 text-dim transition hover:border-accent hover:text-ink disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-edge disabled:hover:text-dim"
       >
-        <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M3 12h18" /><path d="M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18" /></svg>
+        <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 7 6-3 6 2 4 5-2 7-7 2-6-4-1-9Z" /><path d="m10 4 1 16M16 6l-5 14M4 7l14 11" /></svg>
+        <span class="text-[0.68rem] leading-none">Area</span>
       </button>
     </div>
 
@@ -990,8 +1095,8 @@
   <aside
     id="network-detail"
     transition:fly={{ x: 340, duration: 260 }}
-    class="map-float absolute bottom-0 inset-x-0 z-30 rounded-t-2xl border-t border-accent2 bg-elev/95 p-4 backdrop-blur
-      sm:inset-x-auto sm:bottom-auto sm:top-[3.75rem] sm:right-3 sm:w-80 sm:max-h-[calc(100vh-4.75rem)] sm:overflow-y-auto sm:rounded-xl sm:border"
+    class="map-float detail-scroll absolute bottom-0 inset-x-0 z-30 max-h-[58vh] overflow-y-auto rounded-t-2xl border-t border-accent2 bg-elev/95 p-4 backdrop-blur
+      sm:inset-x-auto sm:bottom-auto sm:top-[3.75rem] sm:right-3 sm:w-80 sm:max-h-[calc(100vh-19rem)] sm:overflow-y-auto sm:rounded-xl sm:border"
   >
     <div class="flex items-start justify-between gap-3">
       <div class="flex min-w-0 items-center gap-2">
@@ -1104,19 +1209,21 @@
     <div class="mt-4 grid grid-cols-2 gap-1.5 border-t border-edge pt-3">
       <button
         onclick={() => mapView?.focusNetwork(selectedNetwork.id, false)}
-        title="Shape — zoom to the coverage shape"
-        aria-label="Shape — zoom to the coverage shape"
-        class="flex items-center justify-center rounded-lg border border-edge bg-bg/60 py-2 text-dim transition hover:border-accent hover:text-ink"
+        title="Zoom to coverage area"
+        aria-label="Zoom to coverage area"
+        class="flex flex-col items-center justify-center gap-1 rounded-lg border border-edge bg-bg/60 py-2 text-dim transition hover:border-accent hover:text-ink"
       >
-        <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2 21 7.5v9L12 22 3 16.5v-9z" /></svg>
+        <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 7 6-3 6 2 4 5-2 7-7 2-6-4-1-9Z" /><path d="m10 4 1 16M16 6l-5 14M4 7l14 11" /></svg>
+        <span class="text-[0.68rem] leading-none">Area</span>
       </button>
       <button
         onclick={() => mapView?.focusNetwork(selectedNetwork.id, true)}
-        title="Shape + nodes — zoom to the shape and all nodes"
-        aria-label="Shape + nodes — zoom to the shape and all nodes"
-        class="flex items-center justify-center rounded-lg border border-edge bg-bg/60 py-2 text-dim transition hover:border-accent hover:text-ink"
+        title="Zoom to coverage and member nodes"
+        aria-label="Zoom to coverage and member nodes"
+        class="flex flex-col items-center justify-center gap-1 rounded-lg border border-edge bg-bg/60 py-2 text-dim transition hover:border-accent hover:text-ink"
       >
-        <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2 21 7.5v9L12 22 3 16.5v-9z" /><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none" /><circle cx="8.5" cy="9.5" r="1.1" fill="currentColor" stroke="none" /><circle cx="15" cy="14.5" r="1.1" fill="currentColor" stroke="none" /></svg>
+        <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 7 6-3 6 2 4 5-2 7-7 2-6-4-1-9Z" /><circle cx="11" cy="10" r="1.3" fill="currentColor" stroke="none" /><circle cx="15.5" cy="14" r="1.3" fill="currentColor" stroke="none" /><circle cx="8" cy="15.5" r="1.3" fill="currentColor" stroke="none" /><path d="m9 15 2-4M12.2 10.8l2.1 2.2" /></svg>
+        <span class="text-[0.68rem] leading-none">Nodes</span>
       </button>
     </div>
 
@@ -1154,6 +1261,30 @@
         transparent 62%
       ),
       var(--color-bg);
+  }
+  :global(.detail-scroll) {
+    scrollbar-gutter: stable;
+    scrollbar-width: thin;
+    scrollbar-color: transparent transparent;
+  }
+  :global(.detail-scroll:is(:hover, :focus-within)) {
+    scrollbar-color: color-mix(in srgb, var(--color-dim) 45%, transparent) transparent;
+  }
+  :global(.detail-scroll::-webkit-scrollbar) {
+    width: 8px;
+  }
+  :global(.detail-scroll::-webkit-scrollbar-track) {
+    background: transparent;
+  }
+  :global(.detail-scroll::-webkit-scrollbar-thumb) {
+    border-radius: 9999px;
+    background: transparent;
+  }
+  :global(.detail-scroll:is(:hover, :focus-within)::-webkit-scrollbar-thumb) {
+    background: color-mix(in srgb, var(--color-dim) 35%, transparent);
+  }
+  :global(.detail-scroll::-webkit-scrollbar-thumb:hover) {
+    background: color-mix(in srgb, var(--color-dim) 55%, transparent);
   }
   .pl-stack {
     display: flex;

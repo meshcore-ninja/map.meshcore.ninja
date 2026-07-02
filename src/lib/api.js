@@ -12,14 +12,32 @@ export const API_BASE = (import.meta.env?.VITE_API_BASE || 'https://api.meshcore
 // points to the current snapshot URL; the snapshot itself is served with a
 // one-year immutable cache so browsers only download it once per publish cycle.
 //
-// Compact tuple layout (one per node):
-//   [pubkey, name, nodeType, lat, lon, lastAdvertAt, advertCount, networks[]]
+// Compact tuple layout (one per node), snapshot formatVersion 3:
+//   [pubkey, name, nodeType, lat, lon, lastAdvertAt, advertCount, networks[],
+//    freq, reserved[], observer]
 // advertCount === 0 marks imported (map.meshcore.io) directory nodes that carry
-// no network membership; live nodes always have advertCount >= 1.
+// no network membership; live nodes always have advertCount >= 1. The last
+// element is an observer descriptor object for nodes that run a MeshCore
+// observer/monitor, or null otherwise (see `observer` below). Older snapshots
+// (9 fields) simply lack it, so we read it defensively as the trailing element.
 
 const NODE_TYPE_NAMES = { 1: 'chat', 2: 'repeater', 3: 'room', 4: 'sensor' };
 
-function tupleToFeature([pubkey, name, type, lat, lon, lastAdvertAt, advertCount, networks, freq]) {
+function labelAnchorFor(pubkey, name) {
+  let hash = 0;
+  for (const ch of String(name || pubkey || '')) hash = (hash + ch.charCodeAt(0)) & 1;
+  return hash ? 'left' : 'right';
+}
+
+function tupleToFeature(tuple) {
+  const [pubkey, name, type, lat, lon, lastAdvertAt, advertCount, networks, freq] = tuple;
+  // The observer descriptor sits in the last slot:
+  //   { observerId, name, firstSeen, lastSeen, observations, networks[] }
+  // Guard on shape so an older short tuple (whose last element is `freq`, a
+  // number) never gets mistaken for an observer.
+  const last = tuple[tuple.length - 1];
+  const observer =
+    last && typeof last === 'object' && !Array.isArray(last) ? last : null;
   return {
     type: 'Feature',
     geometry: { type: 'Point', coordinates: [lon, lat] },
@@ -27,6 +45,7 @@ function tupleToFeature([pubkey, name, type, lat, lon, lastAdvertAt, advertCount
       cluster: false,
       pubkey,
       name,
+      labelAnchor: labelAnchorFor(pubkey, name),
       type,
       typeName: NODE_TYPE_NAMES[type] ?? 'unknown',
       lastAdvertAt,
@@ -36,7 +55,11 @@ function tupleToFeature([pubkey, name, type, lat, lon, lastAdvertAt, advertCount
       // Imported (unsigned) nodes carry their own radio frequency (MHz) but no
       // network membership; live nodes get 0 and band via their networks.
       freq: Number.isFinite(freq) ? freq : 0,
-      band: '' // filled in by loadSnapshot once the network/band catalogs load
+      band: '', // filled in by loadSnapshot once the network/band catalogs load
+      // Observer nodes run a MeshCore monitor that reports what it hears. `observer`
+      // holds its stats; `isObserver` is the flat boolean used for map styling.
+      observer,
+      isObserver: !!observer
     }
   };
 }

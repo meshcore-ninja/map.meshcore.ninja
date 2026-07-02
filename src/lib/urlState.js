@@ -20,7 +20,9 @@ export const DEFAULT_STATE = {
   globe: true,
   basemap: 'carto-voyager',
   linkColor: '#c678dd',
+  observerColor: '#a855f7',
   bandColors: false,
+  labels: true,
 };
 
 const num = (v, d) => {
@@ -56,7 +58,9 @@ export function readState() {
     globe: p.get('globe') !== '0', // 3D globe by default
     basemap: p.get('basemap') || DEFAULT_STATE.basemap,
     linkColor: p.get('linkColor') || DEFAULT_STATE.linkColor,
+    observerColor: p.get('observerColor') || DEFAULT_STATE.observerColor,
     bandColors: p.get('bandColors') === '1', // colour by band off by default
+    labels: p.get('labels') !== '0', // persistent node labels on by default
   };
 }
 
@@ -78,7 +82,10 @@ export function toQuery(s) {
   if (s.globe === false) p.set('globe', '0');
   if (s.basemap && s.basemap !== DEFAULT_STATE.basemap) p.set('basemap', s.basemap);
   if (s.linkColor && s.linkColor !== DEFAULT_STATE.linkColor) p.set('linkColor', s.linkColor);
+  if (s.observerColor && s.observerColor !== DEFAULT_STATE.observerColor)
+    p.set('observerColor', s.observerColor);
   if (s.bandColors === true) p.set('bandColors', '1');
+  if (s.labels === false) p.set('labels', '0');
   return p.toString();
 }
 
