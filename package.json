@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "VITE_API_BASE=https://api.meshcore.ninja VITE_AREAS_ORIGIN=https://meshcore.ninja vite dev",
-    "build": "vite build",
+    "build": "node build-redirect.mjs",
+    "build:map": "vite build",
     "preview": "vite preview"
   },
   "devDependencies": {
